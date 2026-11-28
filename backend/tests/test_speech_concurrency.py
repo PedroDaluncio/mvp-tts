@@ -1,6 +1,6 @@
 import unittest
 from threading import Barrier
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import anyio
 import httpx
@@ -37,6 +37,10 @@ class SpeechConcurrencyTests(unittest.TestCase):
         async def exercise_lifespan():
             async with app.router.lifespan_context(app):
                 self.assertEqual(factory.call_count, 2)
+                worker.start.assert_awaited_once()
+                for model in models:
+                    self.assertEqual(model.load_voice.call_args_list,
+                                     [call("pf_dora"), call("pm_alex"), call("pm_santa")])
                 await post_both()
                 for model in models:
                     model.generate_from_tokens.assert_called_once()
@@ -44,5 +48,11 @@ class SpeechConcurrencyTests(unittest.TestCase):
                 self.assertEqual(app.state.pipelines.qsize(), 2)
                 self.assertEqual(factory.call_count, 2)
 
-        with patch("backend.api.config", return_value=2), patch("backend.api.create_pipeline", side_effect=models) as factory:
+        worker = AsyncMock()
+        with (
+            patch("backend.api.config", return_value=2),
+            patch("backend.api.create_pipeline", side_effect=models) as factory,
+            patch("backend.api.ChatterboxWorker", return_value=worker),
+        ):
             anyio.run(exercise_lifespan)
+            worker.close.assert_awaited_once()

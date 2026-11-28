@@ -7,10 +7,13 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 
-from backend.api import app
+from backend.api import ModelQueue, app
 
 
 class ChatterboxTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.enterContext(patch.object(app.state, "chatterbox_queue", ModelQueue(1, 1), create=True))
+
     async def test_provider_and_voice_validation(self):
         worker = Mock(synthesize=AsyncMock(return_value=b"wav"))
         request = {"provider": "chatterbox", "text": " Olá "}

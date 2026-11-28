@@ -67,9 +67,14 @@ function App() {
       setAudioUrl(URL.createObjectURL(data))
     } catch (cause) {
       if (!controller.signal.aborted) {
-        setError(customVoice && axios.isAxiosError(cause) && cause.response?.status === 422
-          ? 'Escolha um áudio de referência válido com pelo menos um segundo de fala.'
-          : 'Não foi possível gerar o áudio. Tente novamente.')
+        const status = axios.isAxiosError(cause) ? cause.response?.status : undefined
+        if (status === 429) {
+          setError('A fila deste modelo está cheia. Tente novamente em instantes.')
+        } else if (customVoice && status === 422) {
+          setError('Escolha um áudio de referência válido com pelo menos um segundo de fala.')
+        } else {
+          setError('Não foi possível gerar o áudio. Tente novamente.')
+        }
       }
     } finally {
       activeRequest.current = null

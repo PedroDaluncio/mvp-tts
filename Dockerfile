@@ -30,11 +30,15 @@ RUN python -c "from huggingface_hub import snapshot_download; snapshot_download(
 # Chatterbox needs its own Python 3.10 / CPU Torch environment.
 COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /usr/local/bin/uv
 ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python UV_CACHE_DIR=/opt/uv-cache
+# Local builds copy the prepared model; clean Git builds fetch it once here.
+COPY backend/models/ ./backend/models/
+COPY backend/prepare_chatterbox.py ./backend/prepare_chatterbox.py
+RUN python backend/prepare_chatterbox.py
 COPY backend/chatterbox_worker.py ./backend/chatterbox_worker.py
 RUN uv run --python 3.10 --script backend/chatterbox_worker.py </dev/null
 ENV HF_HUB_OFFLINE=1 UV_OFFLINE=1
 
-COPY backend/ ./backend/
+COPY backend/*.py ./backend/
 COPY --from=frontend /build/frontend/dist/ ./frontend/dist/
 EXPOSE 8080
 CMD ["sh", "-c", "exec python -m uvicorn backend.web:app --host 0.0.0.0 --port \"$PORT\""]
