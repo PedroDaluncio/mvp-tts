@@ -1,6 +1,5 @@
 import axios from 'axios'
 import { useEffect, useRef, useState, type SubmitEvent } from 'react'
-import ReferenceAudio from './ReferenceAudio'
 import './App.css'
 
 const kokoroVoices = [
@@ -11,17 +10,12 @@ const kokoroVoices = [
 
 function App() {
   const [text, setText] = useState('')
-  const [provider, setProvider] = useState<'kokoro' | 'chatterbox'>('kokoro')
-  const [kokoroVoice, setKokoroVoice] = useState(kokoroVoices[0].id)
-  const [chatterboxVoice, setChatterboxVoice] = useState('default')
-  const voice = provider === 'kokoro' ? kokoroVoice : chatterboxVoice
-  const [reference, setReference] = useState<File | null>(null)
-  const customVoice = provider === 'chatterbox' && voice === 'custom'
+  const [voice, setVoice] = useState(kokoroVoices[0].id)
   const [isConverting, setIsConverting] = useState(false)
   const [audioUrl, setAudioUrl] = useState('')
   const [error, setError] = useState('')
   const activeRequest = useRef<AbortController | null>(null)
-  const canConvert = Boolean(text.trim() && voice) && !isConverting && (!customVoice || Boolean(reference))
+  const canConvert = Boolean(text.trim() && voice) && !isConverting
 
   useEffect(() => {
     const cancel = () => activeRequest.current?.abort()
@@ -48,17 +42,9 @@ function App() {
     setError('')
     setAudioUrl('')
     try {
-      let body: FormData | { text: string; provider: string; voice: string }
-      if (customVoice && reference) {
-        body = new FormData()
-        body.append('text', text.trim())
-        body.append('reference_audio', reference)
-      } else {
-        body = { text: text.trim(), provider, voice }
-      }
       const { data } = await axios.post<Blob>(
-        customVoice ? '/speech/chatterbox/custom' : '/speech',
-        body,
+        '/speech',
+        { text: text.trim(), voice },
         { baseURL: import.meta.env.VITE_API_BASE_URL, responseType: 'blob', signal: controller.signal },
       )
       if (data.type !== 'audio/wav' || !data.size) {
@@ -69,9 +55,7 @@ function App() {
       if (!controller.signal.aborted) {
         const status = axios.isAxiosError(cause) ? cause.response?.status : undefined
         if (status === 429) {
-          setError('A fila deste modelo está cheia. Tente novamente em instantes.')
-        } else if (customVoice && status === 422) {
-          setError('Escolha um áudio de referência válido com pelo menos um segundo de fala.')
+          setError('A fila de narração está cheia. Tente novamente em instantes.')
         } else {
           setError('Não foi possível gerar o áudio. Tente novamente.')
         }
@@ -95,17 +79,6 @@ function App() {
           value={text}
           onChange={(event) => setText(event.target.value)}
         />
-        <label className="select-label" htmlFor="speech-provider">Modelo</label>
-        <select
-          id="speech-provider"
-          name="provider"
-          value={provider}
-          disabled={isConverting}
-          onChange={(event) => setProvider(event.target.value === 'chatterbox' ? 'chatterbox' : 'kokoro')}
-        >
-          <option value="kokoro">Kokoro</option>
-          <option value="chatterbox">Chatterbox</option>
-        </select>
         <label className="select-label" htmlFor="speech-voice">Voz</label>
         <select
           id="speech-voice"
@@ -113,26 +86,13 @@ function App() {
           required
           value={voice}
           disabled={isConverting}
-          onChange={(event) => {
-            if (provider === 'chatterbox') setChatterboxVoice(event.target.value)
-            else setKokoroVoice(event.target.value)
-          }}
+          onChange={(event) => setVoice(event.target.value)}
         >
-          {provider === 'chatterbox' ? (
-            <>
-              <option value="default">Voz padrão</option>
-              <option value="custom">Voz personalizada</option>
-            </>
-          ) : (
-            <>
-              <option value="">Selecione uma voz</option>
-              {kokoroVoices.map(({ id, name }) => (
-                <option key={id} value={id}>{name}</option>
-              ))}
-            </>
-          )}
+          <option value="">Selecione uma voz</option>
+          {kokoroVoices.map(({ id, name }) => (
+            <option key={id} value={id}>{name}</option>
+          ))}
         </select>
-        {customVoice && <ReferenceAudio file={reference} setFile={setReference} disabled={isConverting} />}
         <button type="submit" disabled={!canConvert}>
           {isConverting ? 'Gerando áudio…' : 'Converter texto em voz'}
         </button>

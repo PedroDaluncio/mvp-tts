@@ -1,21 +1,16 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from shutil import copyfileobj
 from queue import LifoQueue
 from threading import Event
 from typing import Annotated, Literal, get_args
 
-from anyio import run_process, to_thread
-import soundfile as sf
+from anyio import to_thread
 import torch
-from fastapi import FastAPI, Form, HTTPException, Request, Response, UploadFile
+from fastapi import FastAPI, HTTPException, Request, Response
 from kokoro import KPipeline
 from pydantic import BaseModel, StringConstraints
 
-from .chatterbox_pt_br import ChatterboxWorker
 from .kokoro_pt_br import Voice, config, create_pipeline, synthesize
 
 
@@ -47,7 +42,6 @@ async def lifespan(app: FastAPI):
         raise ValueError("KOKORO_MAX_CONCURRENT_REQUESTS must be at least 1")
 
     kokoro_queue = ModelQueue(concurrency, config("KOKORO_MAX_WAITING_REQUESTS", cast=int, default=4))
-    chatterbox_queue = ModelQueue(1, config("CHATTERBOX_MAX_WAITING_REQUESTS", cast=int, default=1))
     pipelines: LifoQueue[KPipeline] = LifoQueue(maxsize=concurrency)
     def preload_kokoro():
         threads = config("KOKORO_CPU_THREADS", cast=int, default=2)
@@ -65,25 +59,13 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         raise RuntimeError(f"Kokoro startup failed: {exc}") from exc
 
-    worker = ChatterboxWorker(config("CHATTERBOX_T3_PRECISION", default="fp32"))
+    app.state.kokoro_queue = kokoro_queue
+    app.state.pipelines = pipelines
     try:
-        try:
-            await worker.start()
-        except Exception as exc:
-            raise RuntimeError(f"Chatterbox startup failed: {exc}") from exc
-        app.state.kokoro_queue = kokoro_queue
-        app.state.chatterbox_queue = chatterbox_queue
-        app.state.pipelines = pipelines
-        app.state.chatterbox = worker
-        try:
-            yield
-        finally:
-            del app.state.kokoro_queue
-            del app.state.chatterbox_queue
-            del app.state.pipelines
-            del app.state.chatterbox
+        yield
     finally:
-        await worker.close()
+        del app.state.kokoro_queue
+        del app.state.pipelines
 
 
 app = FastAPI(title="Brazilian Portuguese text-to-speech", lifespan=lifespan)
@@ -93,12 +75,6 @@ class SpeechRequest(BaseModel):
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     voice: Voice
     provider: Literal["kokoro"] = "kokoro"
-
-
-class ChatterboxRequest(BaseModel):
-    provider: Literal["chatterbox"]
-    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-    voice: Literal["default"] = "default"
 
 
 class WavResponse(Response):
@@ -139,49 +115,11 @@ async def wait_for_disconnect(request: Request):
 
 
 @app.post("/speech", response_class=WavResponse)
-async def generate_speech(payload: SpeechRequest | ChatterboxRequest, request: Request) -> WavResponse:
-    if isinstance(payload, SpeechRequest):
-        return await speech_response(request, request.app.state.kokoro_queue, lambda: generate_kokoro(payload, request))
-
-    return await chatterbox_response(request, lambda: request.app.state.chatterbox.synthesize(payload.text))
-
-
-@app.post("/speech/chatterbox/custom", response_class=WavResponse)
-async def custom_speech(request: Request, text: Annotated[str, Form()], reference_audio: UploadFile) -> WavResponse:
-    text = text.strip()
-    if not text:
-        raise HTTPException(422, "Please provide some text to read aloud.")
-
-    async def convert():
-        with TemporaryDirectory() as directory:
-            source = Path(directory) / "upload"
-            prompt = Path(directory) / "reference.wav"
-            with source.open("wb") as dest:
-                await to_thread.run_sync(copyfileobj, reference_audio.file, dest)
-            result = await run_process([
-                "ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file",
-                "-format_whitelist", "wav,mp3,mov,ogg,flac,aac,matroska,webm,aiff,asf,amr",
-                "-i", str(source), "-map", "0:a:0", "-t", "10", "-ac", "1", "-ar", "24000",
-                "-c:a", "pcm_s16le", str(prompt),
-            ], check=False)
-            if result.returncode or sf.info(prompt).frames < 24000:
-                raise HTTPException(422, "Provide a readable recording of at least one second.")
-            return await request.app.state.chatterbox.synthesize(text, prompt)
-
-    return await chatterbox_response(request, convert)
-
-
-async def chatterbox_response(request: Request, conversion) -> WavResponse:
-    try:
-        return await speech_response(request, request.app.state.chatterbox_queue, conversion)
-    except (OSError, asyncio.IncompleteReadError) as exc:
-        raise HTTPException(status_code=503, detail="Chatterbox worker unavailable") from exc
-
-
-async def speech_response(request: Request, queue: ModelQueue, conversion) -> WavResponse:
+async def generate_speech(payload: SpeechRequest, request: Request) -> WavResponse:
+    queue = request.app.state.kokoro_queue
     if await request.is_disconnected():
         raise HTTPException(499, "Client disconnected")
-    synthesis = asyncio.create_task(queue.run(conversion))
+    synthesis = asyncio.create_task(queue.run(lambda: generate_kokoro(payload, request)))
     disconnect = asyncio.create_task(wait_for_disconnect(request))
     try:
         done, _ = await asyncio.wait((synthesis, disconnect), return_when=asyncio.FIRST_COMPLETED)
