@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Literal, get_args
 
 import soundfile as sf
-from kokoro import KPipeline
+from kokoro import KModel, KPipeline
+from torch.nn.utils import remove_weight_norm
 from starlette.config import Config
 
 
@@ -18,12 +19,21 @@ env_file = Path(__file__).with_name(".env")
 config = Config(env_file if env_file.is_file() else None)
 
 
-def create_pipeline() -> KPipeline:
-    return KPipeline(
+def create_pipeline(model: KModel | None = None) -> KPipeline:
+    pipeline = KPipeline(
+        model=True if model is None else model,
         lang_code="p",
         repo_id=config("KOKORO_REPO_ID", default="hexgrad/Kokoro-82M"),
         device=config("KOKORO_DEVICE", default="") or None,
     )
+
+    if model is None:
+        # Legacy weight normalization rewrites weights in forward pre-hooks.
+        # Fold it once before exposing this inference model to multiple threads.
+        for module in pipeline.model.modules():
+            if hasattr(module, "weight_g") and hasattr(module, "weight_v"):
+                remove_weight_norm(module)
+    return pipeline
 
 
 get_pipeline = cache(create_pipeline)

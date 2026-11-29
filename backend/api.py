@@ -37,7 +37,7 @@ class ModelQueue:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    concurrency = config("KOKORO_MAX_CONCURRENT_REQUESTS", cast=int, default=1)
+    concurrency = config("KOKORO_MAX_CONCURRENT_REQUESTS", cast=int, default=3)
     if concurrency < 1:
         raise ValueError("KOKORO_MAX_CONCURRENT_REQUESTS must be at least 1")
 
@@ -48,8 +48,10 @@ async def lifespan(app: FastAPI):
         if threads < 1:
             raise ValueError("KOKORO_CPU_THREADS must be at least 1")
         torch.set_num_threads(threads)
+        model = None
         for _ in range(concurrency):
-            pipeline = create_pipeline()
+            pipeline = create_pipeline(model)
+            model = pipeline.model
             for voice in get_args(Voice):
                 pipeline.load_voice(voice)
             pipelines.put_nowait(pipeline)
